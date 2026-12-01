@@ -21,7 +21,8 @@
  *
  * Data contract (verified against the installed 0.2.2-rc.x client sources):
  *   - `sessions.list` snapshot: { phase, ids, byId } where byId[id] carries
- *     title / displayTitle / blank / running / updatedAt / retainedBy.
+ *     title / displayTitle / blank / running / updatedAt / retainedBy / origin;
+ *     `origin: 'subagent'` marks a session a Subagent was dispatched into.
  *   - `workspaces.list` snapshot: { items, archivedSessionIds, pinnedSessionIds };
  *     items[].sessionIds is the ownership index.
  *   - `uiSession.sessionStatus` snapshot: ReadonlyMap of SessionId to
@@ -324,9 +325,10 @@ function relative(at, t, now) {
 }
 
 /**
- * Read the shortcuts: archived and still-blank sessions do not compete for a
- * slot, everything else ranks by updatedAt across every workspace. The count
- * comes from the user preference, so 0 returns nothing and the block vanishes.
+ * Read the shortcuts: archived, still-blank and Subagent-origin sessions do not
+ * compete for a slot, everything else ranks by updatedAt across every workspace.
+ * The count comes from the user preference, so 0 returns nothing and the block
+ * vanishes.
  */
 function readRows(services) {
   const limit = readLimit()
@@ -344,6 +346,11 @@ function readRows(services) {
     if (summary === undefined || summary === null) continue
     if (archived.has(id)) continue
     if (summary.blank === true) continue
+    /* Sessions a Subagent was dispatched into are the Agent's working paper, not
+     * a conversation the owner opened, so they never take a shortcut slot. The
+     * Host marks them `origin: 'subagent'`; an ordinary fork keeps a parent id but
+     * no origin, and stays. */
+    if (summary.origin === 'subagent') continue
     const title = String(summary.displayTitle ?? summary.title ?? '').trim()
     if (title === '') continue
     const status = typeof statuses?.get === 'function' ? statuses.get(id) : undefined

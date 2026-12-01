@@ -20,7 +20,7 @@
 | --- | --- |
 | 数量 | 默认 3，设置里可调 0–20；0 = 隐藏整块 |
 | 范围 | 所有工作区，按 `updatedAt` 倒序 |
-| 排除 | 已归档会话、还是空白（`blank`）的新会话 |
+| 排除 | 已归档会话、还是空白（`blank`）的新会话、子智能体派生的会话（`origin === 'subagent'`） |
 | 不足 | 有几条显示几条；一条都没有 → 整块不渲染（不留空标题） |
 | 重复 | 允许：同一条会话在下方工作区树里照常出现 |
 | 每行 | 标题（超长省略，hover 显示全名）+ 右侧相对时间（刚刚 / N分钟 / N小时 / N天）+ 状态点 |
@@ -30,9 +30,11 @@
 | 滚动 | 钉在工作区列表上方，**不随**列表滚动 |
 | 语言 | 跟随 `document.documentElement.lang`：中文 / 英文两套词条，不依赖 locale 服务 |
 
+**子智能体会话不进快捷区**：子智能体派生的会话（`byId[id].origin === 'subagent'`）是 Agent 干活用的工作纸，不是主人开的对话，所以既不占名额也不显示。普通 fork 只带 `parentId`、没有 `origin`，照常参与排序。改条数时，被排除的行不计数——「最近 3 条」永远是 3 条你自己的会话。
+
 ## 宿主契约（形如 0.2.2-rc.x 实测）
 
-- `sessions.list` 快照：`{ phase, ids, byId }`，`byId[id]` 带 `title` / `displayTitle` / `blank` / `running` / `updatedAt` / `retainedBy.mainView`。
+- `sessions.list` 快照：`{ phase, ids, byId }`，`byId[id]` 带 `title` / `displayTitle` / `blank` / `running` / `updatedAt` / `retainedBy.mainView` / `parentId?` / `origin?`（`'subagent'` 表示这条是子智能体派生的会话）。
 - `workspaces.list` 快照：`{ items, archivedSessionIds, pinnedSessionIds }`。
 - `uiSession.sessionStatus` 快照：`ReadonlyMap<SessionId, { running, pendingInteraction, completionUnread }>`，`subscribe()` 可订阅。
 - `uiWorkspace.openSession(sessionId)`：跨工作区跳转，宿主自己处理展开与高亮。
@@ -74,6 +76,7 @@ sidebar root (flex column)
 - 镜像语义：三行内容与侧栏工作区树里的同一条会话一致；点击任一行都能跨工作区跳到该会话正文，该行出现 `aria-current="page"`。
 - 状态点：`data-rs-status` 取值 pending / done / running 时颜色与动画都来自宿主 token（不做硬编码）。
 - 折叠：宿主侧栏切到图标栏时 `data-rs-compact` 置位、整块隐藏；展开后恢复。
+- 子智能体过滤（`tools/test-recents-filter.cjs`，纯 Node 跑真源码）：喂一份混着 `origin:'subagent'`、普通 fork、空白、已归档的 `sessions.list` 快照，断言快捷区只出主人自己开的会话、条数在过滤后生效、0 条时整块消失。
 - 条数设置（`tools/probe-settings.mjs`，headless 一次跑完）：打开账号菜单 →「设置」→「通用设置」→ 找到 `.rs-set-row`；连点 `+` 三次得到 4/5/6 行并与 `localStorage` 同步；点到 0 时块消失且 `−` 置灰；点到 20 时 `+` 置灰；回到 3 后关闭设置、刷新页面仍是 3 行。
 
 未覆盖：hover 底色与 tooltip 的观感、暗色主题、空态（全是空白或归档会话时整块消失）。条数设置只在本浏览器的当前源生效：桌面端在 `file://` 下共享，Web 端按访问域名各自独立；换端口访问 `127.0.0.1:<port>` 会读到另一份 localStorage（同端口刷新不受影响）。
