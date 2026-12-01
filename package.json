@@ -1,8 +1,8 @@
 {
   "name": "@todrink/dsh-recents",
-  "version": "0.1.2",
+  "version": "0.2.0",
   "type": "module",
-  "description": "Show the three most recently touched conversations as mirror shortcuts between the New session button and the Workspaces list.",
+  "description": "Show the most recently touched conversations as mirror shortcuts between the New session button and the Workspaces list; the count is configurable in Settings > General.",
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

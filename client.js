@@ -41,7 +41,17 @@
 const STYLE_ID = 'dsh-recent-sessions-style'
 const BLOCK_ATTR = 'data-rs-list'
 const BODY_ATTR = 'data-rs'
-const MAX_ROWS = 3
+
+/* Row count is a user preference, edited from Settings > General. The value
+ * lives in localStorage under a versioned key, the same place the host keeps
+ * its own client-side view state; the shelf and the Settings row read one
+ * cached copy so a change repaints both without a reload. */
+const LIMIT_KEY = 'dsh.recents.limit.v1'
+const LIMIT_EVENT = 'dsh:recents-limit'
+const DEFAULT_LIMIT = 3
+const MIN_LIMIT = 0
+const MAX_LIMIT = 20
+let limitCache = null
 
 const zh = {
   title: '最近对话',
@@ -49,6 +59,10 @@ const zh = {
   minute: (n) => `${n}分钟`,
   hour: (n) => `${n}小时`,
   day: (n) => `${n}天`,
+  settingsTitle: '最近对话',
+  settingsDesc: '侧栏「新会话」下方显示几条（0–20）；0 表示不显示。',
+  decrease: '减少最近对话条数',
+  increase: '增加最近对话条数',
 }
 
 const en = {
@@ -57,12 +71,52 @@ const en = {
   minute: (n) => `${n}m`,
   hour: (n) => `${n}h`,
   day: (n) => `${n}d`,
+  settingsTitle: 'Recent conversations',
+  settingsDesc: 'How many shortcuts to show below New session (0–20). 0 hides the block.',
+  decrease: 'Show fewer recent conversations',
+  increase: 'Show more recent conversations',
 }
 
 /** Dictionary follows the document language: no locale service dependency. */
 function dictionary() {
   const lang = document.documentElement.lang || navigator.language || 'zh'
   return /^zh/i.test(lang) ? zh : en
+}
+
+/**
+ * Keep the configured count inside the supported range. Anything unreadable
+ * (storage disabled, a hand-edited value) falls back to the default.
+ */
+function clampLimit(value) {
+  if (!Number.isFinite(value)) return DEFAULT_LIMIT
+  return Math.min(MAX_LIMIT, Math.max(MIN_LIMIT, Math.round(value)))
+}
+
+/** Read the shelf length, cached until a write or another window changes it. */
+function readLimit(force) {
+  if (force !== true && limitCache !== null) return limitCache
+  let value = DEFAULT_LIMIT
+  try {
+    const raw = window.localStorage.getItem(LIMIT_KEY)
+    if (raw !== null) value = clampLimit(Number.parseInt(raw, 10))
+  } catch {
+    /* Storage unavailable: the default still renders. */
+  }
+  limitCache = value
+  return value
+}
+
+/** Persist one new count, then redraw every reader (shelf and Settings row). */
+function writeLimit(next) {
+  const value = clampLimit(next)
+  limitCache = value
+  try {
+    window.localStorage.setItem(LIMIT_KEY, String(value))
+  } catch {
+    /* A read-only storage still updates this page for the session. */
+  }
+  window.dispatchEvent(new CustomEvent(LIMIT_EVENT, { detail: value }))
+  return value
 }
 
 /* Column maths: the host starts sidebar text at inline padding + row padding,
@@ -167,6 +221,71 @@ body[${BODY_ATTR}] [data-rs-status="running"] {
 @media (prefers-reduced-motion: reduce) {
   body[${BODY_ATTR}] [data-rs-status="running"] { animation: none; }
 }
+
+/* Settings > General row. Unprefixed on purpose: the row must look right even
+ * when the sidebar half never installed this page's body flag. */
+.rs-set-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  padding: 16px 0;
+  border-bottom: .5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .08));
+}
+.rs-set-copy { min-width: 0; }
+.rs-set-title {
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+.rs-set-desc {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--dsw-alias-label-secondary, #666b70);
+}
+.rs-set-control {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  padding: 2px;
+  border: .5px solid var(--dsw-alias-border-l2, rgba(0, 0, 0, .08));
+  border-radius: var(--dsw-radius-sm, 8px);
+}
+.rs-set-step {
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: var(--dsw-radius-xs, 4px);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary, #666b70);
+  font: inherit;
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+}
+.rs-set-step:hover:not(:disabled) {
+  background: var(--dsw-alias-interactive-bg-hover, rgba(17, 24, 39, .06));
+  color: var(--dsw-alias-label-primary, #1f2329);
+}
+.rs-set-step:disabled { opacity: .35; cursor: default; }
+.rs-set-step:focus-visible {
+  outline: var(--dsw-focus-ring-width, 2px) solid var(--dsw-focus-ring-color, #4d6bfe);
+  outline-offset: -2px;
+}
+.rs-set-value {
+  min-width: 30px;
+  text-align: center;
+  font-size: 14px;
+  line-height: 20px;
+  color: var(--dsw-alias-label-primary, #1f2329);
+  font-variant-numeric: tabular-nums;
+}
 `
 
 function ensureStyle() {
@@ -205,10 +324,13 @@ function relative(at, t, now) {
 }
 
 /**
- * Read the three shortcuts: archived and still-blank sessions do not compete for
- * a slot, everything else ranks by updatedAt across every workspace.
+ * Read the shortcuts: archived and still-blank sessions do not compete for a
+ * slot, everything else ranks by updatedAt across every workspace. The count
+ * comes from the user preference, so 0 returns nothing and the block vanishes.
  */
 function readRows(services) {
+  const limit = readLimit()
+  if (limit === 0) return []
   const list = services.sessions?.list?.getSnapshot?.()
   if (list === undefined || list === null) return []
   const lanes = services.workspaces?.list?.getSnapshot?.()
@@ -234,7 +356,7 @@ function readRows(services) {
     })
   }
   rows.sort((a, b) => (b.at - a.at) || (a.id < b.id ? -1 : 1))
-  return rows.slice(0, MAX_ROWS)
+  return rows.slice(0, limit)
 }
 
 function buildBlock() {
@@ -390,7 +512,7 @@ function install(ctx) {
     if (typeof stop === 'function') stops.push(stop)
   }
 
-  // Relative labels age: repaint the same three rows on a slow tick.
+  // Relative labels age: repaint the same rows on a slow tick.
   const tick = setInterval(() => {
     if (block !== null && block.isConnected) {
       block.dataset.rsSignature = ''
@@ -398,11 +520,24 @@ function install(ctx) {
     }
   }, 30000)
 
+  // The Settings row (or another window) changed the count: repaint now. Another
+  // window's write lands only as a storage event, so the cached value must be
+  // re-read there.
+  const onLimitChange = (event) => {
+    if (event !== undefined && event.type === 'storage') limitCache = null
+    if (block !== null) block.dataset.rsSignature = ''
+    schedule()
+  }
+  window.addEventListener(LIMIT_EVENT, onLimitChange)
+  window.addEventListener('storage', onLimitChange)
+
   const timers = [300, 1200, 3000, 6000].map(ms => setTimeout(schedule, ms))
 
   return () => {
     disposed = true
     observer.disconnect()
+    window.removeEventListener(LIMIT_EVENT, onLimitChange)
+    window.removeEventListener('storage', onLimitChange)
     for (const stop of stops) {
       try {
         stop()
@@ -423,15 +558,101 @@ function install(ctx) {
   }
 }
 
+/**
+ * Settings > General row: a stepper that writes the count and immediately
+ * repaints the shelf. It reads the same cached value as the shelf, so both stay
+ * in step without a reload, and another window's write arrives over `storage`.
+ */
+function createLimitRow(React) {
+  return function RecentSessionsLimitRow() {
+    const t = dictionary()
+    const [value, setValue] = React.useState(() => readLimit())
+
+    React.useEffect(() => {
+      const sync = (event) => {
+        // A write from another tab/window arrives as `storage` only.
+        if (event !== undefined && event.type === 'storage') limitCache = null
+        setValue(readLimit())
+      }
+      window.addEventListener(LIMIT_EVENT, sync)
+      window.addEventListener('storage', sync)
+      return () => {
+        window.removeEventListener(LIMIT_EVENT, sync)
+        window.removeEventListener('storage', sync)
+      }
+    }, [])
+
+    const step = (delta) => setValue(writeLimit(readLimit() + delta))
+
+    return React.createElement(
+      'div',
+      { className: 'rs-set-row' },
+      React.createElement(
+        'div',
+        { className: 'rs-set-copy' },
+        React.createElement('div', { className: 'rs-set-title' }, t.settingsTitle),
+        React.createElement('div', { className: 'rs-set-desc' }, t.settingsDesc),
+      ),
+      React.createElement(
+        'div',
+        { className: 'rs-set-control', role: 'group', 'aria-label': t.settingsTitle },
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'rs-set-step',
+            'aria-label': t.decrease,
+            disabled: value <= MIN_LIMIT,
+            onClick: () => step(-1),
+          },
+          '−',
+        ),
+        React.createElement('span', { className: 'rs-set-value', 'aria-live': 'polite' }, String(value)),
+        React.createElement(
+          'button',
+          {
+            type: 'button',
+            className: 'rs-set-step',
+            'aria-label': t.increase,
+            disabled: value >= MAX_LIMIT,
+            onClick: () => step(1),
+          },
+          '+',
+        ),
+      ),
+    )
+  }
+}
+
 window.__ModuleLoader__.load({
   id: '@todrink/dsh-recents',
-  factory() {
+  factory(require) {
     return {
-      inject: [],
+      // `slots` is required to register the Settings row; everything else is
+      // resolved through ctx.inject so a renamed service degrades instead of
+      // taking the whole plugin down.
+      inject: ['slots'],
       apply(ctx) {
+        ensureStyle()
         ctx.inject(['sessions', 'workspaces', 'uiSession', 'uiWorkspace'], scoped => {
           ctx.effect(() => install(scoped), 'recent-sessions: mirror shelf')
         })
+
+        // The count editor joins Settings > General when the host exposes it.
+        let React = null
+        try {
+          React = require('react')
+        } catch (error) {
+          console.warn('[recent-sessions] React unavailable, settings row skipped:', error)
+        }
+        if (React !== null) {
+          const LimitRow = createLimitRow(React)
+          ctx.slots.inject('settings.general.item', () => ctx.slots.register({
+            name: 'settings.general.item',
+            id: 'recent-sessions',
+            order: 20,
+          }, LimitRow))
+        }
       },
     }
   },

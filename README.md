@@ -1,14 +1,24 @@
 # @todrink/dsh-recents
 
-在「新会话」按钮和「工作区」列表之间，放一条 **最近对话** 快捷区：跨全部工作区、按最后活动时间取 **3 条**会话。
+在「新会话」按钮和「工作区」列表之间，放一条 **最近对话** 快捷区：跨全部工作区、按最后活动时间取最近若干条会话（默认 **3 条**，可在设置里改）。
 
 它是 **镜像链接**，不是搬家：会话本体仍旧留在它所属的工作区树里，这条快捷区只提供"我刚在干什么"的入口。点击只做一件事——调宿主自己的 `uiWorkspace.openSession()` 跳过去；置顶、归档、改名、排序一概不碰。
+
+## 条数设置
+
+**设置 → 通用设置 → 最近对话**，一行步进器（`− 3 +`）：
+
+- 范围 **0–20**，默认 3。`0` 表示整块不显示（连标题一起消失）。
+- 点一下立即生效：侧栏条数当场变化，不需要刷新，也不需要重启。
+- 值存在浏览器 `localStorage` 的 `dsh.recents.limit.v1`（和宿主自己的客户端视图状态同一处），刷新/重开页面保留。
+- 另一个窗口改了条数时，本窗口通过 `storage` 事件立即跟上，并重新读取（不读缓存）。
+- 上限/下限处的按钮自动置灰。
 
 ## 显示规则
 
 | 规则 | 行为 |
 | --- | --- |
-| 数量 | 固定 3 条（不做配置项） |
+| 数量 | 默认 3，设置里可调 0–20；0 = 隐藏整块 |
 | 范围 | 所有工作区，按 `updatedAt` 倒序 |
 | 排除 | 已归档会话、还是空白（`blank`）的新会话 |
 | 不足 | 有几条显示几条；一条都没有 → 整块不渲染（不留空标题） |
@@ -26,7 +36,10 @@
 - `workspaces.list` 快照：`{ items, archivedSessionIds, pinnedSessionIds }`。
 - `uiSession.sessionStatus` 快照：`ReadonlyMap<SessionId, { running, pendingInteraction, completionUnread }>`，`subscribe()` 可订阅。
 - `uiWorkspace.openSession(sessionId)`：跨工作区跳转，宿主自己处理展开与高亮。
-- 注入方式：`ctx.inject(['sessions', 'workspaces', 'uiSession', 'uiWorkspace'], …)`；四个访问点全部可选链，字段改名时退化成"少几行"，不会抛。
+- `settings.general.item`（list slot）：设置里「通用设置」的内容列；注册一项即得一行。设置入口在侧栏底部账号菜单的「设置」项里。
+- 注入方式：根上下文声明 `inject: ['slots']`（设置行注册需要）；`ctx.inject(['sessions', 'workspaces', 'uiSession', 'uiWorkspace'], …)` 取数据，四个访问点全部可选链，字段改名时退化成"少几行"，不会抛。
+
+> 未声明 `slots` 就直接 `ctx.slots.inject(...)` 会抛 `cannot get property "slots" without inject`，整个 client 插件条目失败——侧栏块也会跟着消失。这是踩过的第四个坑。
 
 ## 为什么是插入 DOM 而不是注册 slot
 
@@ -45,11 +58,15 @@ sidebar root (flex column)
 
 样式全部走宿主 token（`--dsw-alias-label-*`、`--dsw-alias-interactive-bg-hover`、`--dsw-radius-sm`、`--dsw-alias-state-*`、`--dsh-sidebar-inline-padding`、`--dsh-sidebar-row-padding`），所以暗色主题与换肤自动跟随。几何：行高 32、圆角 8（`--dsw-radius-sm`）、标题左缘 20px（= inline 8 + row padding 12，与「工作区」标题同列）、行盒 x=8 宽 264（与宿主会话行同宽）。
 
-## 已知坑（踩过一次）
+## 已知坑（踩过四次）
 
 `client.js` 被模块加载器当成 **经典脚本**注入到同一作用域，所以**顶层不能有 `const`/`let`/`function` 重名**——只要同时装了另一个也改侧栏的插件，两边各写一个顶层 `const STYLE_ID` 就会整模块报 `SyntaxError: Identifier 'STYLE_ID' has already been declared`，插件静默消失（`data-rs` 不出现、无块、无样式）。现在整个文件包在 IIFE 里。
 
-同类注意：CSS 模板串注释里不要写反引号（会提前闭合字符串，老坑）。
+第二个：在 `apply` 里访问 `ctx.slots` 而根 `inject` 没声明 `'slots'`，会抛 `cannot get property "slots" without inject`，整个插件条目加载失败。
+
+第三个：CSS 模板串注释里不要写反引号（会提前闭合字符串）。
+
+第四个：设置行注册在 `settings.general.item`；设置面板的 section 标签是「通用设置」而不是「通用」，写自动化脚本时别按精确词匹配。
 
 ## 验证要点
 
@@ -57,8 +74,9 @@ sidebar root (flex column)
 - 镜像语义：三行内容与侧栏工作区树里的同一条会话一致；点击任一行都能跨工作区跳到该会话正文，该行出现 `aria-current="page"`。
 - 状态点：`data-rs-status` 取值 pending / done / running 时颜色与动画都来自宿主 token（不做硬编码）。
 - 折叠：宿主侧栏切到图标栏时 `data-rs-compact` 置位、整块隐藏；展开后恢复。
+- 条数设置（`tools/probe-settings.mjs`，headless 一次跑完）：打开账号菜单 →「设置」→「通用设置」→ 找到 `.rs-set-row`；连点 `+` 三次得到 4/5/6 行并与 `localStorage` 同步；点到 0 时块消失且 `−` 置灰；点到 20 时 `+` 置灰；回到 3 后关闭设置、刷新页面仍是 3 行。
 
-未覆盖：hover 底色与 tooltip 的观感、暗色主题、空态（全是空白或归档会话时整块消失）。
+未覆盖：hover 底色与 tooltip 的观感、暗色主题、空态（全是空白或归档会话时整块消失）。条数设置只在本浏览器的当前源生效：桌面端在 `file://` 下共享，Web 端按访问域名各自独立；换端口访问 `127.0.0.1:<port>` 会读到另一份 localStorage（同端口刷新不受影响）。
 
 ## 与其它改侧栏的插件共存
 
